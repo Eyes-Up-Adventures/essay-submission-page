@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Essay Editor (Cross-device)</title>
+<style>
+  body{font-family:Arial,sans-serif;margin:20px;background:#f9f9f9;color:#333}
+  h1{text-align:center;margin:0 0 12px}
+  .wrap{max-width:980px;margin:0 auto}
+  .row{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;margin:10px 0 12px}
+  .field{display:flex;flex-direction:column;gap:6px;min-width:220px;flex:1}
+  label{font-size:14px;color:#444}
+  input[type="text"], input[type="password"]{padding:10px;border:1px solid #ccc;border-radius:6px;font-size:14px}
+  textarea{width:100%;height:360px;padding:12px;border:1px solid #ccc;border-radius:6px;font-size:16px;resize:vertical}
+  .btns{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:12px}
+  button{padding:10px 16px;border:none;border-radius:6px;cursor:pointer;font-size:14px}
+  button.primary{background:#2e7d32;color:#fff}
+  button.secondary{background:#1976d2;color:#fff}
+  button.warn{background:#c62828;color:#fff}
+  button.neutral{background:#455a64;color:#fff}
+  button:disabled{opacity:.55;cursor:not-allowed}
+  .note{font-size:13px;color:#555;line-height:1.35;margin:10px 0 0}
+  .small{font-size:12px;color:#666}
+  .status{margin:10px 0 0;text-align:center;font-size:13px}
+  .status.ok{color:#2e7d32}
+  .status.err{color:#c62828}
+  .divider{height:1px;background:#e0e0e0;margin:16px 0}
+  .pill{display:inline-block;background:#eef3ff;border:1px solid #d8e3ff;color:#1a3f8b;
+        padding:2px 8px;border-radius:999px;font-size:12px;margin-left:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Essay Editor <span class="pill">Cross-device</span></h1>
+
+  <div class="row">
+    <div class="field">
+      <label for="studentName">Student name</label>
+      <input id="studentName" type="text" placeholder="e.g., Alex Johnson" autocomplete="name" />
+    </div>
+    <div class="field">
+      <label for="pin">4-digit PIN</label>
+      <input id="pin" type="password" inputmode="numeric" pattern="\d{4}" maxlength="4"
+             placeholder="1234" autocomplete="off" />
+      <div class="small">Choose a PIN you will remember. Don’t share it.</div>
+    </div>
+    <div class="field">
+      <label for="essayTitle">Essay title (optional)</label>
+      <input id="essayTitle" type="text" placeholder="e.g., Causes of the Reformation" />
+    </div>
+  </div>
+
+  <textarea id="editor" placeholder="Start writing your essay here..."></textarea>
+
+  <div class="btns">
+    <button id="cloudSaveBtn" class="primary">Save (Any Computer)</button>
+    <button id="cloudLoadBtn" class="secondary">Load (Any Computer)</button>
+    <button id="turnInBtn" class="primary">Turn In</button>
+
+    <button id="localSaveBtn" class="neutral">Save (This Computer)</button>
+    <button id="localLoadBtn" class="neutral">Load (This Computer)</button>
+    <button id="localClearBtn" class="warn">Clear Local</button>
+  </div>
+
+  <div id="status" class="status"></div>
+
+  <div class="divider"></div>
+  <p class="note">
+    <b>How cross-device works:</b> this page talks to a small “serverless” endpoint at <code>/api</code>.
+    Your GitHub Pages site is static, so you’ll run the endpoint using <b>Cloudflare Pages + Functions</b>
+    (free tier works well). Students just use <b>Name + 4-digit PIN</b> to load/save from any computer.
+  </p>
+  <p class="small">
+    Privacy note: A 4-digit PIN is not high-security. Don’t use for sensitive info.
+  </p>
+</div>
+
+<script>
+  // Local storage keys (same device convenience)
+  const KEY_TEXT  = "essayEditor_local_text_v3";
+  const KEY_NAME  = "essayEditor_local_name_v3";
+  const KEY_TITLE = "essayEditor_local_title_v3";
+
+  function $(id){ return document.getElementById(id); }
+  function setStatus(msg, ok=true){
+    const el = $("status");
+    el.textContent = msg || "";
+    el.className = "status " + (ok ? "ok" : "err");
+  }
+  function nowIso(){ try { return new Date().toISOString(); } catch(e){ return ""; } }
+
+  function requireNamePin(){
+    const name = $("studentName").value.trim();
+    const pin  = $("pin").value.trim();
+    if (!name){ setStatus("Please enter your name.", false); return null; }
+    if (!/^\d{4}$/.test(pin)){ setStatus("Please enter a 4-digit PIN.", false); return null; }
+    return {name, pin};
+  }
+  function requireEssayNonEmpty(){
+    const text = $("editor").value.trim();
+    if (!text){ setStatus("Your essay is empty. Please write something first.", false); return false; }
+    return true;
+  }
+
+  async function apiCall(action){
+    const creds = requireNamePin();
+    if (!creds) return null;
+
+    const payload = {
+      action,
+      studentName: creds.name,
+      pin: creds.pin,
+      essayTitle: $("essayTitle").value.trim(),
+      essayText: $("editor").value,
+      clientTime: nowIso()
+    };
+
+    setStatus("Working...");
+    const res = await fetch("/api", {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify(payload)
+    });
+
+    let data = null;
+    try { data = await res.json(); } catch(e){ data = null; }
+
+    if (!res.ok){
+      const msg = (data && data.error) ? data.error : `Request failed (${res.status}).`;
+      setStatus(msg, false);
+      return null;
+    }
+    return data;
+  }
+
+  // ===== Cross-device (Cloud) =====
+  $("cloudSaveBtn").addEventListener("click", async () => {
+    if (!requireEssayNonEmpty()) return;
+    const data = await apiCall("save");
+    if (!data) return;
+    setStatus("Saved (available on any computer).");
+  });
+
+  $("cloudLoadBtn").addEventListener("click", async () => {
+    const data = await apiCall("load");
+    if (!data) return;
+
+    if (!data.found){
+      setStatus("No saved essay found for that Name + PIN.", false);
+      return;
+    }
+    $("essayTitle").value = data.essayTitle || "";
+    $("editor").value = data.essayText || "";
+    setStatus(`Loaded saved essay. Last saved: ${data.savedAt || "unknown"}.`);
+  });
+
+  $("turnInBtn").addEventListener("click", async () => {
+    if (!requireEssayNonEmpty()) return;
+    const data = await apiCall("submit");
+    if (!data) return;
+    setStatus("Turned in! Your teacher received your essay.");
+  });
+
+  // ===== Local convenience =====
+  $("localSaveBtn").addEventListener("click", () => {
+    if (!requireEssayNonEmpty()) return;
+    if (typeof(Storage) === "undefined"){ setStatus("This browser does not support local storage.", false); return; }
+    localStorage.setItem(KEY_TEXT, $("editor").value);
+    localStorage.setItem(KEY_NAME, $("studentName").value.trim());
+    localStorage.setItem(KEY_TITLE, $("essayTitle").value.trim());
+    setStatus("Saved locally on this computer.");
+  });
+
+  $("localLoadBtn").addEventListener("click", () => {
+    if (typeof(Storage) === "undefined"){ setStatus("This browser does not support local storage.", false); return; }
+    const saved = localStorage.getItem(KEY_TEXT);
+    if (!saved){ setStatus("No local saved essay on this computer.", false); return; }
+    $("editor").value = saved;
+    $("studentName").value = localStorage.getItem(KEY_NAME) || $("studentName").value;
+    $("essayTitle").value  = localStorage.getItem(KEY_TITLE) || $("essayTitle").value;
+    setStatus("Loaded local saved essay.");
+  });
+
+  $("localClearBtn").addEventListener("click", () => {
+    if (!confirm("Clear local saved work on this computer?")) return;
+    if (typeof(Storage) !== "undefined"){
+      localStorage.removeItem(KEY_TEXT);
+      localStorage.removeItem(KEY_NAME);
+      localStorage.removeItem(KEY_TITLE);
+    }
+    setStatus("Cleared local saved work.");
+  });
+</script>
+</body>
+</html>
